@@ -205,20 +205,44 @@ public sealed class ArchiveProcessor
             return null;
 
         Console.WriteLine($"🔎 SharpCompress 未能从文件起始处识别；找到 {stegoOffsets.Count} 个 ZIP/7z/RAR 隐写候选位置。");
+        string? effectivePassword = null;
+        int extractedArchiveCount = 0;
         foreach (long offset in stegoOffsets)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            string? stegoPassword = TryExtractAtOffset(
-                archiveFile, offset, outputDirectory, passwords, cancellationToken, out Exception? offsetError);
-            lastError = offsetError ?? lastError;
-            if (stegoPassword != null)
+            var candidateDirectory = new DirectoryInfo(Path.Combine(outputDirectory.FullName, Path.GetRandomFileName()));
+            candidateDirectory.Create();
+            string? stegoPassword;
+            try
             {
-                Console.WriteLine($"🔎 在偏移 {offset} 字节处发现并解压隐写压缩数据。");
-                Console.WriteLine($"✅ 解压成功 (密码: {(string.IsNullOrEmpty(stegoPassword) ? "(空)" : stegoPassword)})");
-                return stegoPassword;
+                stegoPassword = TryExtractAtOffset(
+                    archiveFile, offset, candidateDirectory, passwords, cancellationToken, out Exception? offsetError);
+                lastError = offsetError ?? lastError;
+                if (stegoPassword != null)
+                {
+                    List<FileInfo> candidateFiles = candidateDirectory.GetFiles("*", SearchOption.AllDirectories).ToList();
+                    if (candidateFiles.Count > 0)
+                    {
+                        MoveFilesToOutput(candidateDirectory, outputDirectory);
+                        extractedArchiveCount++;
+                        effectivePassword ??= stegoPassword;
+                        ConsoleHelper.Debug($"偏移 {offset} 的压缩内容已合并（{candidateFiles.Count} 个文件）。");
+                    }
+                }
+            }
+            finally
+            {
+                TryDeleteDirectory(candidateDirectory);
             }
 
-            ConsoleHelper.Debug($"偏移 {offset} 处的 ZIP/7z/RAR 候选无法打开，继续尝试其他位置。");
+            if (stegoPassword == null)
+                ConsoleHelper.Debug($"偏移 {offset} 处的 ZIP/7z/RAR 候选无法打开，继续尝试其他位置。");
+        }
+
+        if (extractedArchiveCount > 0)
+        {
+            Console.WriteLine($"✅ 共解出 {extractedArchiveCount} 个隐写压缩流中的文件。");
+            return effectivePassword;
         }
 
         if (HasSteganographySignatureAtStart(archiveFile.FullName))
