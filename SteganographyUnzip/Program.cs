@@ -86,7 +86,7 @@ internal class Program
             string? clipboardPassword = null;
             if (parseResult.GetValue(optionUseClipboard))
             {
-                clipboardPassword = ClipboardHelper.TryGetText()?.Trim();
+                clipboardPassword = ClipboardHelper.GetText()?.Trim();
                 if (!string.IsNullOrEmpty(clipboardPassword))
                 {
                     Console.WriteLine($"📋 使用剪贴板密码: {clipboardPassword}");

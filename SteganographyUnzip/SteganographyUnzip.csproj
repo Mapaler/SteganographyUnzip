@@ -21,6 +21,7 @@
   <ItemGroup>
     <PackageReference Include="SharpCompress" Version="0.50.12" />
     <PackageReference Include="System.CommandLine" Version="3.0.0" />
+    <PackageReference Include="TextCopy" Version="6.2.1" />
   </ItemGroup>
 
 </Project>
