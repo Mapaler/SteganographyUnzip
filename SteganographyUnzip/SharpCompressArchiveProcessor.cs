@@ -161,6 +161,7 @@ public sealed class ArchiveProcessor
         IReadOnlyList<string> passwords,
         CancellationToken cancellationToken)
     {
+        using var progress = new ConsoleProgressReporter();
         FileInfo[] volumeParts = ArchiveFactory.GetFileParts(archiveFile.FullName)
             .Select(path => new FileInfo(path))
             .ToArray();
@@ -174,7 +175,9 @@ public sealed class ArchiveProcessor
                 try
                 {
                     ClearDirectory(outputDirectory);
-                    ExtractVolumeArchive(volumeParts, outputDirectory.FullName, password);
+                    progress.SetStep($"解压分卷 {volumeParts[0].Name}");
+                    ExtractVolumeArchive(volumeParts, outputDirectory.FullName, password, progress);
+                    progress.EndLine();
                     Console.WriteLine($"📦 使用 SharpCompress 解压 {volumeParts.Length} 个分卷...");
                     Console.WriteLine($"✅ 解压成功 (密码: {(string.IsNullOrEmpty(password) ? "(空)" : password)})");
                     return password;
@@ -190,9 +193,10 @@ public sealed class ArchiveProcessor
 
         Exception? lastError = null;
         string? directPassword = TryExtractAtOffset(
-            archiveFile, 0, outputDirectory, passwords, cancellationToken, out lastError);
+            archiveFile, 0, outputDirectory, passwords, cancellationToken, progress, out lastError);
         if (directPassword != null)
         {
+            progress.EndLine();
             Console.WriteLine("📦 SharpCompress 自动识别并解压标准压缩包。");
             Console.WriteLine($"✅ 解压成功 (密码: {(string.IsNullOrEmpty(directPassword) ? "(空)" : directPassword)})");
             return directPassword;
@@ -216,7 +220,7 @@ public sealed class ArchiveProcessor
             try
             {
                 stegoPassword = TryExtractAtOffset(
-                    archiveFile, offset, candidateDirectory, passwords, cancellationToken, out Exception? offsetError);
+                    archiveFile, offset, candidateDirectory, passwords, cancellationToken, progress, out Exception? offsetError);
                 lastError = offsetError ?? lastError;
                 if (stegoPassword != null)
                 {
@@ -236,11 +240,12 @@ public sealed class ArchiveProcessor
             }
 
             if (stegoPassword == null)
-                ConsoleHelper.Debug($"偏移 {offset} 处的 ZIP/7z/RAR 候选无法打开，继续尝试其他位置。");
+                progress.SetStep($"候选偏移 {offset} 失败，继续搜索");
         }
 
         if (extractedArchiveCount > 0)
         {
+            progress.EndLine();
             Console.WriteLine($"✅ 共解出 {extractedArchiveCount} 个隐写压缩流中的文件。");
             return effectivePassword;
         }
@@ -278,6 +283,7 @@ public sealed class ArchiveProcessor
         DirectoryInfo outputDirectory,
         IReadOnlyList<string> passwords,
         CancellationToken cancellationToken,
+        ConsoleProgressReporter progress,
         out Exception? lastError)
     {
         lastError = null;
@@ -287,7 +293,8 @@ public sealed class ArchiveProcessor
             try
             {
                 ClearDirectory(outputDirectory);
-                ExtractWithReader(archiveFile.FullName, offset, outputDirectory.FullName, password);
+                progress.SetStep($"读取归档 {archiveFile.Name} ({offset})");
+                ExtractWithReader(archiveFile.FullName, offset, outputDirectory.FullName, password, progress);
                 return password;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -298,7 +305,8 @@ public sealed class ArchiveProcessor
             try
             {
                 ClearDirectory(outputDirectory);
-                ExtractWithArchive(archiveFile.FullName, offset, outputDirectory.FullName, password);
+                progress.SetStep($"随机访问解压 {archiveFile.Name} ({offset})");
+                ExtractWithArchive(archiveFile.FullName, offset, outputDirectory.FullName, password, progress);
                 return password;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -310,19 +318,29 @@ public sealed class ArchiveProcessor
         return null;
     }
 
-    private static void ExtractVolumeArchive(IReadOnlyList<FileInfo> volumeParts, string outputDirectory, string? password)
+    private static void ExtractVolumeArchive(
+        IReadOnlyList<FileInfo> volumeParts,
+        string outputDirectory,
+        string? password,
+        ConsoleProgressReporter progress)
     {
-        using var archive = ArchiveFactory.OpenArchive(volumeParts, CreateReaderOptions(password));
+        using var archive = ArchiveFactory.OpenArchive(volumeParts, CreateReaderOptions(password, progress));
         if (!archive.Entries.Any(entry => !entry.IsDirectory))
             throw new InvalidDataException("压缩分卷中没有可解压的文件。");
         archive.WriteToDirectory(outputDirectory, CreateExtractionOptions());
+        progress.CompleteStep();
     }
 
-    private static void ExtractWithReader(string archivePath, long offset, string outputDirectory, string? password)
+    private static void ExtractWithReader(
+        string archivePath,
+        long offset,
+        string outputDirectory,
+        string? password,
+        ConsoleProgressReporter progress)
     {
         using var fileStream = OpenArchiveFile(archivePath);
         using Stream source = offset == 0 ? fileStream : new OffsetReadStream(fileStream, offset);
-        var readerOptions = CreateReaderOptions(password);
+        var readerOptions = CreateReaderOptions(password, progress);
         var extractionOptions = CreateExtractionOptions();
 
         using var reader = ReaderFactory.OpenReader(source, readerOptions);
@@ -349,19 +367,26 @@ public sealed class ArchiveProcessor
 
         if (extractedFileCount == 0)
             throw new InvalidDataException("候选偏移处没有可解压的文件。");
+        progress.CompleteStep();
     }
 
-    private static void ExtractWithArchive(string archivePath, long offset, string outputDirectory, string? password)
+    private static void ExtractWithArchive(
+        string archivePath,
+        long offset,
+        string outputDirectory,
+        string? password,
+        ConsoleProgressReporter progress)
     {
         using var fileStream = OpenArchiveFile(archivePath);
         using Stream source = offset == 0 ? fileStream : new OffsetReadStream(fileStream, offset);
-        var readerOptions = CreateReaderOptions(password);
+        var readerOptions = CreateReaderOptions(password, progress);
         source.Position = 0;
 
         using var archive = ArchiveFactory.OpenArchive(source, readerOptions);
         if (!archive.Entries.Any(entry => !entry.IsDirectory))
             throw new InvalidDataException("候选偏移处没有可解压的文件。");
         archive.WriteToDirectory(outputDirectory, CreateExtractionOptions());
+        progress.CompleteStep();
     }
 
     private static FileStream OpenArchiveFile(string path) => new(
@@ -372,11 +397,12 @@ public sealed class ArchiveProcessor
         bufferSize: 1024 * 1024,
         FileOptions.RandomAccess);
 
-    private static ReaderOptions CreateReaderOptions(string? password) => new()
+    private static ReaderOptions CreateReaderOptions(string? password, ConsoleProgressReporter progress) => new()
     {
         Password = password,
         LeaveStreamOpen = true,
-        ArchiveEncoding = new ArchiveEncoding { Default = Encoding.UTF8 }
+        ArchiveEncoding = new ArchiveEncoding { Default = Encoding.UTF8 },
+        Progress = progress
     };
 
     private static ExtractionOptions CreateExtractionOptions() => new()

@@ -45,6 +45,11 @@ internal class Program
         Description = "最大嵌套层数",
         DefaultValueFactory = _ => 5
     };
+    private static readonly Option<bool> optionOutputSubfolder = new("--output-subfolder")
+    {
+        Description = "为每个输入文件创建同名输出子文件夹",
+        DefaultValueFactory = _ => false
+    };
 
     private static readonly RootCommand rootCommand = new(
         "自动解压隐写压缩包和多层压缩包。")
@@ -56,7 +61,8 @@ internal class Program
         optionPasswordFile,
         optionDeleteOriginalFile,
         optionUseClipboard,
-        optionMaxNestingLevel
+        optionMaxNestingLevel,
+        optionOutputSubfolder
     };
 
     static int Main(string[] args)
@@ -91,7 +97,7 @@ internal class Program
                 }
             }
             int maxNestingLevel = parseResult.GetValue(optionMaxNestingLevel);
-
+            bool createOutputSubfolder = parseResult.GetValue(optionOutputSubfolder);
 
             // ✅ 从文件读取密码列表
             List<string> passwordList = new List<string>();
@@ -121,17 +127,35 @@ internal class Program
 
             // 🔁 对每个输入的压缩包分别处理
             int exitCode = 0;
-            foreach (var archive in archives)
+            int totalArchives = archives.Length;
+            string baseTitle = projectName;
+            for (int index = 0; index < totalArchives; index++)
             {
+                FileInfo archive = archives[index];
+                int currentNumber = index + 1;
+                if (totalArchives > 1)
+                {
+                    Console.Title = $"{baseTitle} [{currentNumber}/{totalArchives}] {archive.Name}";
+                    Console.WriteLine($"\n📂 原始文件进度: {currentNumber}/{totalArchives} - {archive.Name}");
+                }
+
                 if (!archive.Exists)
                 {
                     Console.WriteLine($"❌ 跳过不存在的文件: {archive.FullName}");
+                    if (totalArchives > 1)
+                    {
+                        Console.Title = $"{baseTitle} [{currentNumber}/{totalArchives} 完成]";
+                        Console.WriteLine($"📂 原始文件进度: {currentNumber}/{totalArchives} 完成");
+                    }
                     continue;
                 }
 
-                DirectoryInfo finalOutputDir = userOutputDir ?? archive.Directory!;
+                DirectoryInfo outputBaseDir = userOutputDir ?? archive.Directory!;
+                DirectoryInfo finalOutputDir = createOutputSubfolder
+                    ? new DirectoryInfo(Path.Combine(outputBaseDir.FullName, archive.Name))
+                    : outputBaseDir;
                 if (!finalOutputDir.Exists)
-                    finalOutputDir.Create(); // 安全创建（虽然通常已存在）
+                    finalOutputDir.Create();
 
                 try
                 {
@@ -152,8 +176,17 @@ internal class Program
                     Console.Error.WriteLine($"🔥 处理 \"{archive.Name}\" 时出错: {ex.Message}");
                     exitCode = 1;
                 }
+                finally
+                {
+                    if (totalArchives > 1)
+                    {
+                        Console.Title = $"{baseTitle} [{currentNumber}/{totalArchives} 完成]";
+                        Console.WriteLine($"📂 原始文件进度: {currentNumber}/{totalArchives} 完成");
+                    }
+                }
             }
 
+            Console.Title = baseTitle;
             return exitCode;
         });
 
