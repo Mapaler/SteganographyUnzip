@@ -21,15 +21,10 @@ internal class Program
     {
         Description = "最终解压目标目录，默认为压缩包同目录"
     };
-    private static readonly Option<DirectoryInfo> optionTempDirectory = new("--temp-dir", "-t")
+    private static readonly Option<DirectoryInfo> optionTempDirectory = new("--temp-dir")
     {
         Description = "多层压缩包中间文件临时暂存目录（有条件可设置到内存盘，以减少磁盘磨损）",
         DefaultValueFactory = parseResult => new DirectoryInfo(Path.GetTempPath())
-    };
-    private static readonly Option<string> optionExeType = new("-exe")
-    {
-        Description = "指定解压程序",
-        CompletionSources = { "7z", "7za", "NanaZipC", "bz" }
     };
     private static readonly Option<FileInfo> optionPasswordFile = new("--password-file")
     {
@@ -45,19 +40,23 @@ internal class Program
         Description = "从剪贴板读取密码（需为纯文本）",
         DefaultValueFactory = _ => false
     };
+    private static readonly Option<int> optionMaxNestingLevel = new("--max-nesting-level")
+    {
+        Description = "最大嵌套层数",
+        DefaultValueFactory = _ => 5
+    };
 
     private static readonly RootCommand rootCommand = new(
-        $"自动解压隐写 MP4 压缩包和多层压缩包。{Environment.NewLine}" +
-        "请自行安装 7-zip/NanaZip 或 Bandizip，或将他们的控制台版本可执行文件复制到本程序目录下。")
+        "自动解压隐写压缩包和多层压缩包。")
     {
         argumentPaths,
         optionPassword,
         optionOutputDirectory,
         optionTempDirectory,
-        optionExeType,
         optionPasswordFile,
         optionDeleteOriginalFile,
-        optionUseClipboard
+        optionUseClipboard,
+        optionMaxNestingLevel
     };
 
     static int Main(string[] args)
@@ -77,7 +76,6 @@ internal class Program
             string? password = parseResult.GetValue(optionPassword);
             DirectoryInfo? userOutputDir = parseResult.GetValue(optionOutputDirectory); // 用户指定的（可能为 null）
             DirectoryInfo tempDir = parseResult.GetValue(optionTempDirectory)!;
-            string? exeName = parseResult.GetValue(optionExeType);
             bool deleteOriginalFile = parseResult.GetValue(optionDeleteOriginalFile);
             string? clipboardPassword = null;
             if (parseResult.GetValue(optionUseClipboard))
@@ -92,6 +90,7 @@ internal class Program
                     Console.WriteLine("📋 剪贴板为空或无法读取");
                 }
             }
+            int maxNestingLevel = parseResult.GetValue(optionMaxNestingLevel);
 
 
             // ✅ 从文件读取密码列表
@@ -121,6 +120,7 @@ internal class Program
                 tempDir.Create();
 
             // 🔁 对每个输入的压缩包分别处理
+            int exitCode = 0;
             foreach (var archive in archives)
             {
                 if (!archive.Exists)
@@ -140,8 +140,8 @@ internal class Program
                         tempDirectory: tempDir.FullName,
                         userProvidedPassword: password,
                         additionalPasswords: passwordList,
-                        clipboardPassword: clipboardPassword, // ✅ 传递剪贴板密码
-                        userSpecifiedExtractor: exeName,
+                        clipboardPassword: clipboardPassword,
+                        maxNestingLevel: maxNestingLevel,
                         deleteOriginalFile: deleteOriginalFile
                     );
 
@@ -149,12 +149,12 @@ internal class Program
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine($"🔥 处理 \"{archive.Name}\" 时出错: {ex.Message}");
-                    // 可选择继续或退出，这里选择继续
+                    Console.Error.WriteLine($"🔥 处理 \"{archive.Name}\" 时出错: {ex.Message}");
+                    exitCode = 1;
                 }
             }
 
-            return 0;
+            return exitCode;
         });
 
         ParseResult parseResult = rootCommand.Parse(args);
