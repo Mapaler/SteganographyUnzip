@@ -9,17 +9,27 @@ internal sealed class ConsoleProgressReporter : IProgress<ProgressReport>, IDisp
     private readonly object _sync = new();
     private readonly bool _enabled = !Console.IsOutputRedirected;
     private string _message = "解压中";
+    private long _totalBytes;
+    private long _completedBytes;
+    private long _currentEntryBytes;
+    private long _currentEntryTotalBytes;
+    private string? _currentEntryPath;
     private int _percent;
     private int _lastLineLength;
     private bool _hasRendered;
     private bool _disposed;
 
-    public void SetStep(string message)
+    public void SetStep(string message, long totalBytes = 0)
     {
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _message = Truncate(message, MaxMessageLength);
+            _totalBytes = Math.Max(0, totalBytes);
+            _completedBytes = 0;
+            _currentEntryBytes = 0;
+            _currentEntryTotalBytes = 0;
+            _currentEntryPath = null;
             _percent = 0;
             if (_hasRendered)
                 Render();
@@ -28,18 +38,37 @@ internal sealed class ConsoleProgressReporter : IProgress<ProgressReport>, IDisp
 
     public void Report(ProgressReport value)
     {
-        double? fraction = value.PercentComplete;
-        if (fraction == null && value.TotalBytes is > 0)
-            fraction = (double)value.BytesTransferred / value.TotalBytes.Value;
-        if (fraction == null)
-            return;
-
         lock (_sync)
         {
             if (_disposed)
                 return;
 
-            _percent = Math.Clamp((int)Math.Round(fraction.Value * 100), 0, 100);
+            if (!string.Equals(_currentEntryPath, value.EntryPath, StringComparison.Ordinal))
+            {
+                _completedBytes += Math.Max(_currentEntryBytes, _currentEntryTotalBytes);
+                _currentEntryBytes = 0;
+                _currentEntryTotalBytes = 0;
+                _currentEntryPath = value.EntryPath;
+            }
+
+            long entryBytes = value.BytesTransferred;
+            if (value.TotalBytes is > 0)
+            {
+                _currentEntryTotalBytes = value.TotalBytes.Value;
+                entryBytes = Math.Min(entryBytes, value.TotalBytes.Value);
+            }
+            _currentEntryBytes = Math.Max(_currentEntryBytes, entryBytes);
+
+            if (_totalBytes > 0)
+            {
+                long transferred = Math.Min(_totalBytes, _completedBytes + _currentEntryBytes);
+                _percent = Math.Clamp((int)(100.0 * transferred / _totalBytes), 0, 99);
+            }
+            else if (value.PercentComplete is double percent)
+            {
+                _percent = Math.Clamp((int)Math.Round(percent * 100), 0, 100);
+            }
+
             Render();
         }
     }
@@ -53,7 +82,8 @@ internal sealed class ConsoleProgressReporter : IProgress<ProgressReport>, IDisp
 
             _percent = 100;
             Render();
-            Console.Write(Environment.NewLine);
+            _hasRendered = false;
+            _lastLineLength = 0;
         }
     }
 

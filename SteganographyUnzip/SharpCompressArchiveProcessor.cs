@@ -324,10 +324,13 @@ public sealed class ArchiveProcessor
         string? password,
         ConsoleProgressReporter progress)
     {
-        using var archive = ArchiveFactory.OpenArchive(volumeParts, CreateReaderOptions(password, progress));
-        if (!archive.Entries.Any(entry => !entry.IsDirectory))
+        using var archive = ArchiveFactory.OpenArchive(volumeParts, CreateReaderOptions(password));
+        var entries = archive.Entries.ToList();
+        if (!entries.Any(entry => !entry.IsDirectory))
             throw new InvalidDataException("压缩分卷中没有可解压的文件。");
-        archive.WriteToDirectory(outputDirectory, CreateExtractionOptions());
+
+        progress.SetStep($"解压分卷 {volumeParts[0].Name}", GetTotalSize(entries.Where(entry => !entry.IsDirectory)));
+        ExtractArchiveEntries(entries, outputDirectory, progress);
         progress.CompleteStep();
     }
 
@@ -338,30 +341,39 @@ public sealed class ArchiveProcessor
         string? password,
         ConsoleProgressReporter progress)
     {
+        long totalBytes = GetTotalUncompressedBytes(archivePath, offset, password, progress);
+        progress.SetStep($"解压 {Path.GetFileName(archivePath)}", totalBytes);
         using var fileStream = OpenArchiveFile(archivePath);
         using Stream source = offset == 0 ? fileStream : new OffsetReadStream(fileStream, offset);
-        var readerOptions = CreateReaderOptions(password, progress);
-        var extractionOptions = CreateExtractionOptions();
+        var readerOptions = CreateReaderOptions(password);
 
         using var reader = ReaderFactory.OpenReader(source, readerOptions);
         int extractedFileCount = 0;
         while (reader.MoveToNextEntry())
         {
+            string? entryKey = reader.Entry.Key;
             if (reader.Entry.IsDirectory)
+            {
+                string directoryPath = GetSafeOutputPath(outputDirectory, entryKey);
+                Directory.CreateDirectory(directoryPath);
                 continue;
-
-            if (string.IsNullOrWhiteSpace(reader.Entry.Key))
-            {
-                string outputName = Path.GetFileNameWithoutExtension(archivePath);
-                if (string.IsNullOrWhiteSpace(outputName))
-                    outputName = "decompressed-content";
-
-                reader.WriteEntryToFile(Path.Combine(outputDirectory, outputName), extractionOptions);
             }
-            else
+
+            if (string.IsNullOrWhiteSpace(entryKey))
             {
-                reader.WriteEntryToDirectory(outputDirectory, extractionOptions);
+                entryKey = Path.GetFileNameWithoutExtension(archivePath);
+                if (string.IsNullOrWhiteSpace(entryKey))
+                    entryKey = "decompressed-content";
             }
+
+            string destinationPath = GetSafeOutputPath(outputDirectory, entryKey);
+            string? destinationDirectory = Path.GetDirectoryName(destinationPath);
+            if (!string.IsNullOrEmpty(destinationDirectory))
+                Directory.CreateDirectory(destinationDirectory);
+
+            using var outputStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024);
+            using var entryStream = reader.OpenEntryStream();
+            CopyEntryWithProgress(entryStream, outputStream, entryKey, reader.Entry.Size, progress);
             extractedFileCount++;
         }
 
@@ -379,14 +391,89 @@ public sealed class ArchiveProcessor
     {
         using var fileStream = OpenArchiveFile(archivePath);
         using Stream source = offset == 0 ? fileStream : new OffsetReadStream(fileStream, offset);
-        var readerOptions = CreateReaderOptions(password, progress);
         source.Position = 0;
 
-        using var archive = ArchiveFactory.OpenArchive(source, readerOptions);
-        if (!archive.Entries.Any(entry => !entry.IsDirectory))
+        using var archive = ArchiveFactory.OpenArchive(source, CreateReaderOptions(password));
+        var entries = archive.Entries.ToList();
+        if (!entries.Any(entry => !entry.IsDirectory))
             throw new InvalidDataException("候选偏移处没有可解压的文件。");
-        archive.WriteToDirectory(outputDirectory, CreateExtractionOptions());
+
+        progress.SetStep($"解压 {Path.GetFileName(archivePath)}", GetTotalSize(entries.Where(entry => !entry.IsDirectory)));
+        ExtractArchiveEntries(entries, outputDirectory, progress);
         progress.CompleteStep();
+    }
+
+    private static long GetTotalUncompressedBytes(string archivePath, long offset, string? password, ConsoleProgressReporter progress)
+    {
+        progress.SetStep($"读取归档目录 {Path.GetFileName(archivePath)}");
+        using var fileStream = OpenArchiveFile(archivePath);
+        using Stream source = offset == 0 ? fileStream : new OffsetReadStream(fileStream, offset);
+        source.Position = 0;
+
+        using var archive = ArchiveFactory.OpenArchive(source, CreateReaderOptions(password));
+        return GetTotalSize(archive.Entries.Where(entry => !entry.IsDirectory));
+    }
+
+    private static long GetTotalSize(IEnumerable<SharpCompress.Archives.IArchiveEntry> entries) =>
+        entries.Sum(entry => Math.Max(0, entry.Size));
+
+    private static void ExtractArchiveEntries(
+        IEnumerable<SharpCompress.Archives.IArchiveEntry> entries,
+        string outputDirectory,
+        ConsoleProgressReporter progress)
+    {
+        foreach (var entry in entries)
+        {
+            string destinationPath = GetSafeOutputPath(outputDirectory, entry.Key);
+            if (entry.IsDirectory)
+            {
+                Directory.CreateDirectory(destinationPath);
+                continue;
+            }
+
+            string? destinationDirectory = Path.GetDirectoryName(destinationPath);
+            if (!string.IsNullOrEmpty(destinationDirectory))
+                Directory.CreateDirectory(destinationDirectory);
+
+            using var outputStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024);
+            using var entryStream = entry.OpenEntryStream();
+            CopyEntryWithProgress(entryStream, outputStream, entry.Key, entry.Size, progress);
+        }
+    }
+
+    private static void CopyEntryWithProgress(
+        Stream source,
+        Stream destination,
+        string entryPath,
+        long entrySize,
+        ConsoleProgressReporter progress)
+    {
+        byte[] buffer = new byte[1024 * 1024];
+        long bytesCopied = 0;
+        int bytesRead;
+        while ((bytesRead = source.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            destination.Write(buffer, 0, bytesRead);
+            bytesCopied += bytesRead;
+            progress.Report(new ProgressReport(entryPath, bytesCopied, entrySize >= 0 ? entrySize : null));
+        }
+    }
+
+    private static string GetSafeOutputPath(string outputDirectory, string entryPath)
+    {
+        string rootPath = Path.GetFullPath(outputDirectory);
+        string normalizedEntryPath = entryPath
+            .Replace('\\', Path.DirectorySeparatorChar)
+            .Replace('/', Path.DirectorySeparatorChar);
+        string destinationPath = Path.GetFullPath(Path.Combine(rootPath, normalizedEntryPath));
+        string rootPrefix = Path.EndsInDirectorySeparator(rootPath)
+            ? rootPath
+            : rootPath + Path.DirectorySeparatorChar;
+
+        if (!destinationPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"压缩包条目路径超出输出目录: {entryPath}");
+
+        return destinationPath;
     }
 
     private static FileStream OpenArchiveFile(string path) => new(
@@ -397,18 +484,11 @@ public sealed class ArchiveProcessor
         bufferSize: 1024 * 1024,
         FileOptions.RandomAccess);
 
-    private static ReaderOptions CreateReaderOptions(string? password, ConsoleProgressReporter progress) => new()
+    private static ReaderOptions CreateReaderOptions(string? password) => new()
     {
         Password = password,
         LeaveStreamOpen = true,
-        ArchiveEncoding = new ArchiveEncoding { Default = Encoding.UTF8 },
-        Progress = progress
-    };
-
-    private static ExtractionOptions CreateExtractionOptions() => new()
-    {
-        ExtractFullPath = true,
-        Overwrite = true
+        ArchiveEncoding = new ArchiveEncoding { Default = Encoding.UTF8 }
     };
 
     private static List<long> FindSteganographyOffsets(string filePath, CancellationToken cancellationToken)
