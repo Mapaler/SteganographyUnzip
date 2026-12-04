@@ -9,7 +9,7 @@
     <AssemblyName>suz</AssemblyName>
     <AssemblyTitle>隐写压缩包解压</AssemblyTitle>
     <ApplicationIcon>7z001.ico</ApplicationIcon>
-    <VersionPrefix>2.0.0</VersionPrefix>
+    <VersionPrefix>2.0.1</VersionPrefix>
   </PropertyGroup>
 
   <ItemGroup>
