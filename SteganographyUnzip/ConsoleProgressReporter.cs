@@ -82,6 +82,8 @@ internal sealed class ConsoleProgressReporter : IProgress<ProgressReport>, IDisp
 
             _percent = 100;
             Render();
+            if (_enabled)
+                Console.WriteLine();
             _hasRendered = false;
             _lastLineLength = 0;
         }

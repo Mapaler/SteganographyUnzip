@@ -2,7 +2,7 @@
   "profiles": {
     "SteganographyUnzip": {
       "commandName": "Project",
-      "commandLineArgs": "--temp-dir R:\\tempFolder -o R:\\finnalyFolder --max-nesting-level 5  \"7z无法直接获取内容的隐写压缩包 解压码：yejiang.mp4\" \"7z可以直接获取内容的隐写压缩包 解压码：PADIO294.mp4\""
+      "commandLineArgs": "-o R:\\finnalyFolder\r\n--temp-dir R:\\tempFolder\r\n--max-nesting-level 5\r\n--output-subfolder\r\n\"7z无法直接获取内容的隐写压缩包 解压码：yejiang.mp4\"\r\n\"7z可以直接获取内容的隐写压缩包 解压码：PADIO294.mp4\""
     }
   }
 }

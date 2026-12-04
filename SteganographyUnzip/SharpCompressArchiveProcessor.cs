@@ -326,11 +326,14 @@ public sealed class ArchiveProcessor
     {
         using var archive = ArchiveFactory.OpenArchive(volumeParts, CreateReaderOptions(password));
         var entries = archive.Entries.ToList();
-        if (!entries.Any(entry => !entry.IsDirectory))
+        int expectedFileCount = entries.Count(entry => !entry.IsDirectory);
+        if (expectedFileCount == 0)
             throw new InvalidDataException("压缩分卷中没有可解压的文件。");
 
         progress.SetStep($"解压分卷 {volumeParts[0].Name}", GetTotalSize(entries.Where(entry => !entry.IsDirectory)));
-        ExtractArchiveEntries(entries, outputDirectory, progress);
+        int extractedFileCount = ExtractArchiveEntries(entries, outputDirectory, progress);
+        if (extractedFileCount != expectedFileCount)
+            throw new InvalidDataException($"分卷解压只处理了 {extractedFileCount}/{expectedFileCount} 个文件条目。");
         progress.CompleteStep();
     }
 
@@ -341,7 +344,7 @@ public sealed class ArchiveProcessor
         string? password,
         ConsoleProgressReporter progress)
     {
-        long totalBytes = GetTotalUncompressedBytes(archivePath, offset, password, progress);
+        (int expectedFileCount, long totalBytes) = GetArchiveMetrics(archivePath, offset, password, progress);
         progress.SetStep($"解压 {Path.GetFileName(archivePath)}", totalBytes);
         using var fileStream = OpenArchiveFile(archivePath);
         using Stream source = offset == 0 ? fileStream : new OffsetReadStream(fileStream, offset);
@@ -379,6 +382,8 @@ public sealed class ArchiveProcessor
 
         if (extractedFileCount == 0)
             throw new InvalidDataException("候选偏移处没有可解压的文件。");
+        if (extractedFileCount != expectedFileCount)
+            throw new InvalidDataException($"流式解压只处理了 {extractedFileCount}/{expectedFileCount} 个文件条目。");
         progress.CompleteStep();
     }
 
@@ -395,15 +400,18 @@ public sealed class ArchiveProcessor
 
         using var archive = ArchiveFactory.OpenArchive(source, CreateReaderOptions(password));
         var entries = archive.Entries.ToList();
-        if (!entries.Any(entry => !entry.IsDirectory))
+        int expectedFileCount = entries.Count(entry => !entry.IsDirectory);
+        if (expectedFileCount == 0)
             throw new InvalidDataException("候选偏移处没有可解压的文件。");
 
         progress.SetStep($"解压 {Path.GetFileName(archivePath)}", GetTotalSize(entries.Where(entry => !entry.IsDirectory)));
-        ExtractArchiveEntries(entries, outputDirectory, progress);
+        int extractedFileCount = ExtractArchiveEntries(entries, outputDirectory, progress);
+        if (extractedFileCount != expectedFileCount)
+            throw new InvalidDataException($"随机访问解压只处理了 {extractedFileCount}/{expectedFileCount} 个文件条目。");
         progress.CompleteStep();
     }
 
-    private static long GetTotalUncompressedBytes(string archivePath, long offset, string? password, ConsoleProgressReporter progress)
+    private static (int FileCount, long TotalBytes) GetArchiveMetrics(string archivePath, long offset, string? password, ConsoleProgressReporter progress)
     {
         progress.SetStep($"读取归档目录 {Path.GetFileName(archivePath)}");
         using var fileStream = OpenArchiveFile(archivePath);
@@ -411,17 +419,19 @@ public sealed class ArchiveProcessor
         source.Position = 0;
 
         using var archive = ArchiveFactory.OpenArchive(source, CreateReaderOptions(password));
-        return GetTotalSize(archive.Entries.Where(entry => !entry.IsDirectory));
+        var entries = archive.Entries.Where(entry => !entry.IsDirectory).ToList();
+        return (entries.Count, GetTotalSize(entries));
     }
 
     private static long GetTotalSize(IEnumerable<SharpCompress.Archives.IArchiveEntry> entries) =>
         entries.Sum(entry => Math.Max(0, entry.Size));
 
-    private static void ExtractArchiveEntries(
+    private static int ExtractArchiveEntries(
         IEnumerable<SharpCompress.Archives.IArchiveEntry> entries,
         string outputDirectory,
         ConsoleProgressReporter progress)
     {
+        int extractedFileCount = 0;
         foreach (var entry in entries)
         {
             string destinationPath = GetSafeOutputPath(outputDirectory, entry.Key);
@@ -438,7 +448,10 @@ public sealed class ArchiveProcessor
             using var outputStream = new FileStream(destinationPath, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024);
             using var entryStream = entry.OpenEntryStream();
             CopyEntryWithProgress(entryStream, outputStream, entry.Key, entry.Size, progress);
+            extractedFileCount++;
         }
+
+        return extractedFileCount;
     }
 
     private static void CopyEntryWithProgress(
@@ -457,6 +470,9 @@ public sealed class ArchiveProcessor
             bytesCopied += bytesRead;
             progress.Report(new ProgressReport(entryPath, bytesCopied, entrySize >= 0 ? entrySize : null));
         }
+
+        if (entrySize >= 0 && bytesCopied != entrySize)
+            throw new InvalidDataException($"条目 {entryPath} 解压大小不符：期望 {entrySize} 字节，实际 {bytesCopied} 字节。");
     }
 
     private static string GetSafeOutputPath(string outputDirectory, string entryPath)
