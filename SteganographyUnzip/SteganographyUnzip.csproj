@@ -5,13 +5,11 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <PublishAot>true</PublishAot>
     <InvariantGlobalization>true</InvariantGlobalization>
     <AssemblyName>suz</AssemblyName>
     <AssemblyTitle>隐写压缩包解压</AssemblyTitle>
     <ApplicationIcon>7z001.ico</ApplicationIcon>
     <VersionPrefix>2.0.0</VersionPrefix>
-    <AllowUnsafeBlocks>True</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
